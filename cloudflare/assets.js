@@ -84,6 +84,8 @@ export function createAssets(fetcher = fetch) {
     const raw = value.trim()
     if (!raw || /^(#|data:)/i.test(raw)) return
     if (++references > 4096) { skipped = true; return 'asset-unavailable' }
+    // Bundled photos resolve via the read-only catalogue beside input.html.
+    if (context === 'image' && /^catalogue\/(?:HT|PF)-[0-9]{4}\.jpg$/.test(raw)) return raw
     const asset = allow(raw, context, base)
     if (!asset) { skipped = true; return 'asset-unavailable' }
     if (jobs.has(asset.url)) return jobs.get(asset.url).name

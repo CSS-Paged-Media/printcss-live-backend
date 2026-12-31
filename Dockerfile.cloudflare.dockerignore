@@ -1,3 +1,7 @@
 **
 !pdf_service.py
 !Dockerfile.cloudflare
+
+!catalogue/
+!catalogue/*.jpg
+!catalogue/OpenUI5-LICENSE.txt

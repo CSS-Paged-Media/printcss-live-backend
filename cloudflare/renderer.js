@@ -38,37 +38,55 @@ export async function handle(request, env) {
   })
 }
 
+// Reserve the preparation, startup and render windows before starting work.
+// A disconnect or Worker reset leaves the full reservation charged to the day.
+const RESERVE_SECONDS = 100
+
 export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
-  const day = new Date().toISOString().slice(0, 10)
+  const started = Date.now()
+  const day = new Date(started).toISOString().slice(0, 10)
   const previous = await ctx.storage.get('usage')
-  const count = previous?.day === day ? previous.count : 0
+  const today = previous?.day === day
+  const count = today ? previous.count : 0
+  const seconds = today ? (previous.seconds ?? 0) : 0
   const limit = Number(env.DAILY_RENDER_LIMIT)
-  if (!Number.isSafeInteger(limit) || count >= limit) {
-    return new Response('Daily staging render limit reached.', { status: 429 })
+  const budget = Number(env.DAILY_RENDER_SECONDS)
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(budget) ||
+      count >= limit || seconds + RESERVE_SECONDS > budget) {
+    return new Response('Daily PDF budget reached. Try again after midnight UTC.', {
+      status: 429, headers: { 'Retry-After': String(86400 - Math.floor(started / 1000) % 86400) }
+    })
   }
-  await ctx.storage.put('usage', { day, count: count + 1 })
-  // The slot and daily quota cover asset downloads, including failed attempts.
-  let prepared
-  try {
-    prepared = await prepare(request)
-  } catch {
-    return new Response('Unable to prepare this document.', { status: 422 })
-  }
+  const record = used => ctx.storage.put('usage', {day, count: count + 1, seconds: seconds + used})
+  await record(RESERVE_SECONDS)
   const container = ctx.container
   try {
-    const port = await readyPort(container)
-    const response = await port.fetch(prepared.request, { signal: AbortSignal.timeout(55_000) })
-    // Keep the slot occupied while reading the bounded response.
-    const body = await response.arrayBuffer()
-    return new Response(body, {
-      status: response.status,
-      headers: {
-        'Cache-Control': 'private, no-store',
-        'Content-Type': response.ok ? 'application/pdf' : 'text/plain; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        ...(prepared.skipped ? { 'X-PrintCSS-Assets': 'incomplete' } : {}),
+    try {
+      // A prior interrupted request can leave its instance alive. Never reuse it.
+      if (container.running) await container.destroy()
+      let prepared
+      try {
+        prepared = await prepare(request)
+      } catch {
+        return new Response('Unable to prepare this document.', { status: 422 })
       }
-    })
+      const port = await readyPort(container)
+      const response = await port.fetch(prepared.request, { signal: AbortSignal.timeout(55_000) })
+      // Buffer the bounded PDF before destroying the instance and releasing the slot.
+      const body = await response.arrayBuffer()
+      return new Response(body, {
+        status: response.status,
+        headers: {
+          'Cache-Control': 'private, no-store',
+          'Content-Type': response.ok ? 'application/pdf' : 'text/plain; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          ...(prepared.skipped ? { 'X-PrintCSS-Assets': 'incomplete' } : {}),
+        }
+      })
+    } finally {
+      if (container.running) await container.destroy()
+      await record(Math.max(1, Math.ceil((Date.now() - started) / 1000)))
+    }
   } catch {
     return new Response('Renderer unavailable. Please try again later.', {
       status: 503, headers: { 'Retry-After': '30' }
@@ -79,21 +97,27 @@ export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
 // A first deployment can still be provisioning when the inactivity timer is set.
 // Retry only idempotent startup and health checks within the editor timeout.
 export async function readyPort(container, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const boot = crypto.randomUUID()
   const deadline = Date.now() + 30_000
   let delay = 500
   while (Date.now() < deadline) {
+    let mismatchedBoot
     try {
-      if (!container.running) container.start({ enableInternet: false })
+      if (!container.running) container.start({ enableInternet: false, env: { PRINTCSS_BOOT: boot } })
       await container.setInactivityTimeout(IDLE_MS)
       const port = container.getTcpPort(5000)
       const ready = await port.fetch('http://renderer/health', { signal: AbortSignal.timeout(2000) })
       await ready.body?.cancel()
-      if (ready.ok) return port
+      if (ready.ok) {
+        if (ready.headers.get('X-PrintCSS-Boot') === boot) return port
+        mismatchedBoot = true
+      }
     } catch (error) {
       // Do not repeatedly restart a broken image.
       if (!container.running && !/no container instance|not listening|too many containers/i.test(error.message))
         throw error
     }
+    if (mismatchedBoot) throw new Error('Unexpected renderer instance')
     await wait(Math.min(delay, Math.max(0, deadline - Date.now())))
     delay = Math.min(delay * 2, 4000)
   }

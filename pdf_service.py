@@ -43,7 +43,9 @@ def create_app(allowed_origin=None):
 
     @app.get('/health')
     def health():
-        return 'ready'
+        # A non-secret startup nonce lets the private Worker reject stale
+        # instances before it sends a document. Never returned to browsers.
+        return 'ready', 200, {'X-PrintCSS-Boot': os.environ.get('PRINTCSS_BOOT', '')}
 
     
     if allowed_origin:
@@ -166,6 +168,10 @@ def create_app(allowed_origin=None):
             return 'Renderer busy', 429, {'Retry-After': '5'}
         try:
             with TemporaryDirectory(prefix='printcss-') as directory:
+                if bundled:
+                    # Only image-baked examples are shared. The renderer runs as
+                    # pdfuser and cannot write to this root-owned directory.
+                    Path(directory, 'catalogue').symlink_to('/opt/printcss-catalogue', target_is_directory=True)
                 assets = request.files.getlist('asset')
                 if assets and (not bundled or len(assets) > 24):
                     return 'Unexpected assets', 400

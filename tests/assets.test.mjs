@@ -80,3 +80,16 @@ test('combined downloads stay bounded across parallel fetches', async () => {
   assert.ok(result.files.reduce((sum,f)=>sum+f.blob.size,0)<=6*1024*1024)
   assert.equal(result.skipped,true)
 })
+
+test('catalogue JPEGs resolve locally without spending the external download budget', async () => {
+  let calls = 0
+  const a = createAssets(async () => { calls++; return response(jpeg) })
+  for (let i=1000;i<1123;i++) {
+    const path = 'catalogue/HT-' + i + '.jpg'
+    assert.equal(a.register(path,'image'),path)
+  }
+  assert.deepEqual(await a.collect(), {files:[],skipped:false})
+  assert.equal(calls,0)
+  assert.equal(a.register('catalogue/other.jpg','image'),'asset-unavailable')
+  assert.equal(a.register('catalogue/HT-1000.jpg','css'),'asset-unavailable')
+})

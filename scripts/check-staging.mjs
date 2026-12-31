@@ -12,3 +12,7 @@ assert.equal(cfg.containers.length, 1)
 assert.equal(cfg.containers[0].class_name, 'Renderer')
 assert.equal(cfg.containers[0].image, './Dockerfile.cloudflare')
 assert.equal(cfg.vars.DAILY_RENDER_LIMIT, '100', 'Review the staging budget before raising the daily cap')
+
+assert.equal(cfg.vars.DAILY_RENDER_SECONDS, '1800')
+assert.equal(cfg.limits.cpu_ms, 2000)
+assert.equal(cfg.containers[0].instance_type, 'standard-1')

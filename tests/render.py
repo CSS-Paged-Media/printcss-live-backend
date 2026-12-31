@@ -1,6 +1,7 @@
 """Run in the offline renderer image with PYTHONPATH=/app."""
 from io import BytesIO
 from pathlib import Path
+import os
 import tempfile
 import time
 import sys
@@ -14,7 +15,8 @@ def post(tool, html):
 
 
 client = pdf_service.create_app().test_client()
-assert client.get('/health').status_code == 200
+os.environ['PRINTCSS_BOOT'] = 'offline-test'
+assert client.get('/health').headers['X-PrintCSS-Boot'] == 'offline-test'
 tools = client.get('/supported_tools').json
 assert set(tools) == {'prince', 'weasyprint', 'pdfreactor', 'pagedjs',
                       'vivliostyle', 'ahformatter', 'typesetsh', 'bfopublisher'}
@@ -29,6 +31,10 @@ for bad_name in ['../bad.jpg', 'input.html', 'asset-24.css', 'asset-0.js']:
         'asset': (BytesIO(b'invalid'), bad_name)
     })
     assert response.status_code == 400
+catalogue = Path('/opt/printcss-catalogue')
+assert len(list(catalogue.glob('*.jpg'))) == 82
+assert not os.access(catalogue, os.W_OK)
+assert all(not os.access(f, os.W_OK) for f in catalogue.iterdir())
 before = set(Path(tempfile.gettempdir()).glob('printcss-*'))
 failed = []
 for tool in sys.argv[1:] or tools:

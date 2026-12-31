@@ -4,6 +4,7 @@ FROM printcss/backend:latest
 USER root
 RUN /opt/venv/bin/python -m pip install --no-cache-dir gunicorn==23.0.0
 COPY pdf_service.py /app/pdf_service.py
+COPY catalogue/ /opt/printcss-catalogue/
 WORKDIR /app
 ENV PRINTCSS_JOB_ASSETS=1
 USER pdfuser
