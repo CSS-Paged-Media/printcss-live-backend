@@ -173,7 +173,10 @@ test('the production attempt and time cutoffs both stop admission across IPs and
   usage = {day,count:249,seconds:1000}
   assert.equal((await submit()).status,422)
   assert.equal(usage.count,250)
-  assert.equal((await submit()).status,429)
+  const blocked = await submit()
+  assert.equal(blocked.status,429)
+  assert.equal(blocked.headers.get('X-PrintCSS-Limit'),'daily')
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0)
   usage = {day,count:130,seconds:3500}
   assert.equal((await submit()).status,422)
   assert.equal((await submit()).status,429)

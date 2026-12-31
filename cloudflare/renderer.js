@@ -63,7 +63,11 @@ export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
       !Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(seconds) || seconds < 0 ||
       count >= limit || seconds + RESERVE_SECONDS > budget) {
     return new Response('Daily PDF budget reached. Try again after midnight UTC.', {
-      status: 429, headers: { 'Retry-After': String(86400 - Math.floor(started / 1000) % 86400) }
+      status: 429, headers: {
+        'X-PrintCSS-Limit': 'daily',
+        'Retry-After': String(86400 - Math.floor(started / 1000) % 86400),
+        'Cache-Control': 'private, no-store'
+      }
     })
   }
   const record = used => ctx.storage.put('usage', {day, count: count + 1, seconds: seconds + used})
