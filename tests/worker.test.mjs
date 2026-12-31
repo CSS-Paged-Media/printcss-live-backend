@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {handle, renderOnce, readyPort} from '../cloudflare/renderer.js'
+import {handle, renderOnce, readyPort, renderTimeout} from '../cloudflare/renderer.js'
 
 function upload(tool, size = 32) {
   const body = new FormData()
@@ -53,11 +53,15 @@ test('one slot, one render, network off, idle timeout, daily stop before startin
       return {fetch: (...args) => renderOnce(new Request(...args), ctx, env, async request => ({request}))}
     }}
   }
-  const res = await handle(upload('weasyprint'),env)
+  const first = upload('weasyprint')
+  first.headers.set('CF-Connecting-IP', '192.0.2.1')
+  const res = await handle(first,env)
   assert.equal(res.headers.get('Cache-Control'), 'private, no-store')
   assert.equal(await res.text(), '%PDF-test')
   assert.equal(ctx.container.running,false)
-  assert.equal((await handle(upload('weasyprint'),env)).status,429)
+  const other = upload('prince')
+  other.headers.set('CF-Connecting-IP', '198.51.100.1')
+  assert.equal((await handle(other,env)).status,429)
   assert.equal(starts, 1)
   assert.equal(renders, 1)
   assert.deepEqual(Object.keys(usage).sort(), ['count','day','seconds'])
@@ -146,4 +150,31 @@ test('strict daily time budget, existing count, fail closed config and UTC reset
   assert.equal(usage.day,day)
   assert.equal(usage.count,1)
   assert.equal(calls,2)
+})
+
+test('a slower boot borrows from the same reservation and cannot extend the job', () => {
+  assert.equal(renderTimeout(10_000), 55_000)
+  assert.equal(renderTimeout(52_000), 43_000)
+  assert.throws(() => renderTimeout(95_000))
+})
+
+test('an invalid daily counter blocks work before any container starts', async () => {
+  const day = new Date().toISOString().slice(0,10)
+  const ctx = {storage:{get:async()=>({day,count:0,seconds:-1})}}
+  assert.equal((await renderOnce(upload('prince'),ctx,budget)).status,429)
+})
+
+test('the production attempt and time cutoffs both stop admission across IPs and tools', async () => {
+  const day = new Date().toISOString().slice(0,10)
+  const limits = {DAILY_RENDER_LIMIT:'250', DAILY_RENDER_SECONDS:'3600'}
+  let usage
+  const ctx = {storage:{get:async()=>usage,put:async (_,v)=>{usage=v}},container:{running:false}}
+  const submit = () => renderOnce(upload('prince'),ctx,limits,async()=>{throw Error('rejected asset')})
+  usage = {day,count:249,seconds:1000}
+  assert.equal((await submit()).status,422)
+  assert.equal(usage.count,250)
+  assert.equal((await submit()).status,429)
+  usage = {day,count:130,seconds:3500}
+  assert.equal((await submit()).status,422)
+  assert.equal((await submit()).status,429)
 })

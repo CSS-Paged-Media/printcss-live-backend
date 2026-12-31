@@ -42,6 +42,14 @@ export async function handle(request, env) {
 // A disconnect or Worker reset leaves the full reservation charged to the day.
 const RESERVE_SECONDS = 100
 
+// Cold starts may need longer than 30s. Share one reservation between
+// preparation, provisioning and the PDF request, with time left for cleanup.
+export function renderTimeout(elapsedMs) {
+  const available = RESERVE_SECONDS * 1000 - 5000 - elapsedMs
+  if (available <= 0) throw Error('Render window exhausted')
+  return Math.min(55_000, available)
+}
+
 export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
   const started = Date.now()
   const day = new Date(started).toISOString().slice(0, 10)
@@ -52,6 +60,7 @@ export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
   const limit = Number(env.DAILY_RENDER_LIMIT)
   const budget = Number(env.DAILY_RENDER_SECONDS)
   if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(budget) ||
+      !Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(seconds) || seconds < 0 ||
       count >= limit || seconds + RESERVE_SECONDS > budget) {
     return new Response('Daily PDF budget reached. Try again after midnight UTC.', {
       status: 429, headers: { 'Retry-After': String(86400 - Math.floor(started / 1000) % 86400) }
@@ -71,7 +80,7 @@ export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
         return new Response('Unable to prepare this document.', { status: 422 })
       }
       const port = await readyPort(container)
-      const response = await port.fetch(prepared.request, { signal: AbortSignal.timeout(55_000) })
+      const response = await port.fetch(prepared.request, { signal: AbortSignal.timeout(renderTimeout(Date.now() - started)) })
       // Buffer the bounded PDF before destroying the instance and releasing the slot.
       const body = await response.arrayBuffer()
       return new Response(body, {
@@ -98,7 +107,7 @@ export async function renderOnce(request, ctx, env, prepare = prepareDocument) {
 // Retry only idempotent startup and health checks within the editor timeout.
 export async function readyPort(container, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
   const boot = crypto.randomUUID()
-  const deadline = Date.now() + 30_000
+  const deadline = Date.now() + 50_000
   let delay = 500
   while (Date.now() < deadline) {
     let mismatchedBoot

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-const cfg = JSON.parse(fs.readFileSync('wrangler.jsonc'))
+const cfg = JSON.parse(fs.readFileSync('wrangler.staging.jsonc'))
 assert.equal(cfg.name, 'printcss-render-staging')
 assert.equal(cfg.workers_dev, false)
 assert.equal(cfg.preview_urls, false)

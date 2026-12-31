@@ -1,12 +1,12 @@
 {
-  "name": "printcss-render-staging",
+  "name": "printcss-render",
   "main": "./cloudflare/worker.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": false },
   "limits": { "cpu_ms": 2000 },
-  "vars": { "DAILY_RENDER_LIMIT": "100", "DAILY_RENDER_SECONDS": "1800" },
+  "vars": { "DAILY_RENDER_LIMIT": "250", "DAILY_RENDER_SECONDS": "3600" },
   "containers": [{
     "class_name": "Renderer",
     "image": "./Dockerfile.cloudflare",

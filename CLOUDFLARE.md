@@ -1,6 +1,6 @@
 # PrintCSS rendering on Cloudflare
 
-This branch is for private staging. It defines a Worker named `printcss-render-staging` with no public URL, preview URL or route. The editor Worker reaches it over a service binding. The production AWS service and the original Dockerfile are independent.
+Production uses `printcss-render` and staging uses `printcss-render-staging`, each with no public URL, preview URL or route. The editor Worker reaches it over a service binding. The AWS fallback service and the original Dockerfile are independent.
 
 ## Renderer image
 
@@ -42,7 +42,7 @@ The Durable Object prepares files in cloudflare/assets.js after the daily counte
 
 * GET /supported_tools returns a fixed list before any container is allocated. Verify it against /supported_tools in the image whenever engines change.
 * POST /generate_pdf accepts one tool and one input_file in a multipart body up to 2 MiB. The frontend exposes these under /api. No uploaded filename becomes a file path.
-* One named Durable Object serializes jobs. A busy service returns HTTP 429. Its single UTC record holds the date, attempts and processing seconds. It reserves 100 seconds per job before asset preparation and settles to elapsed time, rounded up, including failures. Lost requests can retain the reservation. New work stops at 100 attempts or if the remaining daily allowance of 1800 seconds cannot cover a reservation. These limits apply to accepted jobs. Traffic, retries, Worker invocations, and storage have separate costs.
+* One named Durable Object serializes jobs. A busy service returns HTTP 429. Its single UTC record holds the date, attempts and processing seconds. It reserves 100 seconds per job before asset preparation and settles to elapsed time, rounded up, including failures. Lost requests can retain the reservation. New work stops after 250 accepted attempts on production (100 on staging) or if the remaining daily allowance of 3600 seconds on production (1800 seconds on staging) cannot cover a reservation. The counters are shared across IPs and engines within each environment and reset at midnight UTC. The time limit governs admission to the service. It cannot cap the Cloudflare invoice. These limits apply to accepted jobs. Traffic, retries, Worker invocations, and storage have separate costs.
 * The editor rate limit is six attempts per minute per IP per location. Its Worker CPU limit is 250 ms and the backend limit is 2000 ms. Keep production and staging on distinct rate limit namespaces and separate Worker bindings. Never reuse the staging Durable Object for public traffic.
 * Start with no running instance. The Worker issues a fresh boot nonce to the offline container and checks it on the private health endpoint before sending one document. It destroys the instance after reading the response, even on failure. The 30-second inactivity timer is a fallback. Only startup and readiness checks retry. The native process still has access to its own disposable image. Keep unrelated data and secrets out of the image.
 * Catalogue templates use the same 82 unmodified OpenUI5 JPEGs as the frontend. A read-only directory in the private image is linked beside the HTML. Keep catalogue/ synchronized with the frontend src/catalogue/ folder, including the separately distributed OpenUI5 license. Deploy the private image before updates to the Worker or frontend that depend on those files or the boot check.
@@ -52,6 +52,10 @@ The Durable Object prepares files in cloudflare/assets.js after the daily counte
 Deploy the private backend first only after image rights and cost review. Keep all routes disabled. Test from an access-controlled staging frontend in the same account. Verify all eight engines, actual usage and shutdown, default and large samples, concurrency, error handling, and output comparison with AWS. Confirm any external clients of the AWS API have their own migration plan. Keep the existing App Runner service until the cutover and rollback window are complete.
 
 [Container lifecycle](https://developers.cloudflare.com/containers/api/durable-object-container/) · [Pricing](https://developers.cloudflare.com/containers/platform/pricing/)
+
+## Production updates
+
+Connect printcss-render to main only in Workers Builds. Disable other branches and use `npm run build:production` followed by `npm run deploy:production`. This updates the private Worker and leaves the licensed image in place. For Python, catalogue or native updates first test staging. On a clean, trusted main checkout use `bash scripts/stage-renderer.sh --deploy production` to test and release the image. Verify the target before publishing. AWS is independent.
 
 ## Staging updates
 
