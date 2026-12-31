@@ -5,3 +5,9 @@
 *.pdf
 *.phar
 *.rpm
+
+.wrangler/
+.dev.vars*
+__pycache__/
+*.pyc
+node_modules/

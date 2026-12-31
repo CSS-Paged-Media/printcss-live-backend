@@ -1,0 +1,13 @@
+{
+  "name": "printcss-render-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build:staging": "node --test tests/*.test.mjs",
+    "deploy:staging": "node scripts/check-staging.mjs && npx --yes wrangler@4.166.0 deploy --containers-rollout none"
+  },
+  "dependencies": {
+    "@csstools/css-tokenizer": "4.0.3"
+  }
+}

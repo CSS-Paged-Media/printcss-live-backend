@@ -1,0 +1,11 @@
+# Local known-good amd64 renderer base. See CLOUDFLARE.md before building.
+# Keep the separate renderer installers out of the Wrangler build context.
+FROM printcss/backend:latest
+USER root
+RUN /opt/venv/bin/python -m pip install --no-cache-dir gunicorn==23.0.0
+COPY pdf_service.py /app/pdf_service.py
+WORKDIR /app
+ENV PRINTCSS_JOB_ASSETS=1
+USER pdfuser
+EXPOSE 5000
+ENTRYPOINT ["/opt/venv/bin/gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "2", "--timeout", "60", "pdf_service:create_app()"]

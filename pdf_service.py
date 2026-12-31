@@ -2,11 +2,49 @@ from flask import Flask, request, send_file, jsonify
 from flask_cors import CORS
 import subprocess
 import os
+import re
 import argparse
 import ssl
+import signal
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
+
+
+MAX_PDF_BYTES = 16 * 1024 * 1024
+RENDER_SECONDS = 45
+
+
+def render(command, directory):
+    # Some tools launch browsers. Kill the whole group on timeout, and reap it
+    # before allowing the next job to use the container.
+    env = dict(os.environ, HOME=directory, TMPDIR=directory)
+    process = subprocess.Popen(command, cwd=directory, env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return process.wait(timeout=RENDER_SECONDS)
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+
 
 def create_app(allowed_origin=None):
     app = Flask(__name__)
+    bundled = os.environ.get('PRINTCSS_JOB_ASSETS') == '1'
+    app.config.update(MAX_CONTENT_LENGTH=(9 if bundled else 2) * 1024 * 1024,
+                      MAX_FORM_PARTS=26 if bundled else 4)
+    slot = Lock()
+
+    @app.get('/health')
+    def health():
+        return 'ready'
+
     
     if allowed_origin:
         CORS(app, resources={r"/*": {"origins": allowed_origin}})
@@ -67,13 +105,6 @@ def create_app(allowed_origin=None):
     </html>
     """
 
-    def run_command(command):
-        try:
-            result = subprocess.run(command, check=True, capture_output=True, text=True)
-            return None, result.stdout  # No error, return stdout
-        except subprocess.CalledProcessError as e:
-            return f"Error: {e.stderr}", None
-
     def get_available_tools():
         tools = ["pdfreactor", "prince", "vivliostyle", "pagedjs", "weasyprint"]
         
@@ -127,54 +158,89 @@ def create_app(allowed_origin=None):
 
     @app.route('/generate_pdf', methods=['POST'])
     def generate_pdf():
+        tool = request.form.get('tool')
+        upload = request.files.get('input_file')
+        if tool not in supported_tools() or upload is None:
+            return 'Unsupported tool or missing document', 400
+        if not slot.acquire(blocking=False):
+            return 'Renderer busy', 429, {'Retry-After': '5'}
         try:
-            tool = request.form['tool']
-            input_file = request.files['input_file']
-            
-            # Save the input file
-            input_path = os.path.join('/data', input_file.filename)
-            input_file.save(input_path)
-            
-            # Generate a unique output filename
-            output_filename = f"output_{tool}_{os.path.splitext(input_file.filename)[0]}.pdf"
-            output_path = os.path.join('/data', output_filename)
-            
-            # Run the appropriate tool
-            if tool == 'pdfreactor':
-                error, output = run_command(['java', '-jar', '/opt/PDFreactor/pdfreactor-uber.jar', '-i', input_path, '-o', output_path])
-            elif tool == 'prince':
-                error, output = run_command(['prince', input_path, '-o', output_path])
-            elif tool == 'vivliostyle':
-                error, output = run_command(['vivliostyle', 'build', input_path, '-o', output_path])
-            elif tool == 'pagedjs':
-                error, output = run_command(['pagedjs-cli', input_path, '-o', output_path, '--browserArgs', '--no-sandbox,--disable-setuid-sandbox'])
-            elif tool == 'weasyprint':
-                error, output = run_command(['weasyprint', input_path, output_path])
-            elif tool == 'ahformatter':
-                error, output = run_command(['/opt/AHFormatter/run.sh', '-x', '4', '-d', input_path, '-o', output_path])
-            elif tool == 'bfopublisher':
-                error, output = run_command(['java', '-jar', '/opt/bfopublisher.jar', '--format', 'pdf', '--output', output_path, input_path])
-            elif tool == 'typesetsh':
-                error, output = run_command(['php', '/opt/typesetsh.phar', 'render:html', input_path, output_path])
-            else:
-                app.logger.error(f"Unsupported tool: {tool}")
-                return "Unsupported tool", 400
-        
-            if error or (output and "error" in output.lower()):
-                app.logger.error(f"Error during PDF generation with {tool}: {error or output}")
-                return error or output, 500
-            
-            # Check if the output file was created
-            if not os.path.exists(output_path):
-                error_msg = f"Error: {tool} did not generate a PDF file"
-                app.logger.error(error_msg)
-                return error_msg, 500
-            
-            # Send the generated PDF
-            return send_file(output_path, as_attachment=True)
-        except Exception as e:
-            app.logger.error(f"Unexpected error in generate_pdf: {str(e)}")
-            return "An unexpected error occurred", 500
+            with TemporaryDirectory(prefix='printcss-') as directory:
+                assets = request.files.getlist('asset')
+                if assets and (not bundled or len(assets) > 24):
+                    return 'Unexpected assets', 400
+                total = 0
+                for item in assets:
+                    name = item.filename or ''
+                    if not re.fullmatch(r'asset-(?:[0-9]|1[0-9]|2[0-3])\.(?:png|jpg|css|woff2?|ttf|otf)', name):
+                        return 'Invalid asset', 400
+                    destination = Path(directory) / name
+                    if destination.exists():
+                        return 'Duplicate asset', 400
+                    item.save(destination)
+                    total += destination.stat().st_size
+                    if total > 6 * 1024 * 1024:
+                        return 'Assets exceed 6 MiB', 413
+                    if destination.suffix in ('.jpg', '.png'):
+                        from PIL import Image
+                        try:
+                            with Image.open(destination, formats=['JPEG', 'PNG']) as image:
+                                if image.width * image.height > 16_000_000:
+                                    return 'Image exceeds 16 megapixels', 413
+                        except (OSError, ValueError, Image.DecompressionBombError):
+                            return 'Invalid image', 422
+                return convert(tool, upload, directory)
+        except subprocess.TimeoutExpired:
+            return 'Rendering timed out', 504
+        except OSError:
+            return 'Renderer unavailable', 503
+        finally:
+            slot.release()
+
+    def convert(tool, upload, directory):
+        input_path = os.path.join(directory, 'input.html')
+        output_path = os.path.join(directory, 'output.pdf')
+        upload.save(input_path)
+        if os.path.getsize(input_path) > 2 * 1024 * 1024:
+            return 'Document exceeds 2 MiB', 413
+        if not os.path.getsize(input_path):
+            return 'Empty document', 400
+
+        if tool == 'pdfreactor':
+            cmd = ['java', '-jar', '/opt/PDFreactor/pdfreactor-uber.jar', '-i', input_path, '-o', output_path]
+        elif tool == 'prince':
+            cmd = ['prince', input_path, '-o', output_path]
+        elif tool == 'vivliostyle':
+            cmd = ['vivliostyle', 'build', input_path, '-o', output_path]
+            browser = os.environ.get('PUPPETEER_EXECUTABLE_PATH')
+            if browser:
+                cmd.extend(['--executable-browser', browser])
+        elif tool == 'pagedjs':
+            cmd = ['pagedjs-cli', input_path, '-o', output_path, '--browserArgs', '--no-sandbox,--disable-setuid-sandbox']
+        elif tool == 'weasyprint':
+            cmd = ['weasyprint', input_path, output_path]
+        elif tool == 'ahformatter':
+            cmd = ['/opt/AHFormatter/run.sh', '-x', '4', '-d', input_path, '-o', output_path]
+        elif tool == 'bfopublisher':
+            cmd = ['java', '-jar', '/opt/bfopublisher.jar', '--format', 'pdf', '--output', output_path, input_path]
+        elif tool == 'typesetsh':
+            cmd = ['php8.3' if os.path.isfile('/usr/bin/php8.3') else 'php', '/opt/typesetsh.phar', 'render:html', input_path, output_path]
+
+        else:
+            return 'Unsupported tool', 400
+        output = Path(output_path)
+        if render(cmd, directory) or output.is_symlink() or not output.is_file():
+            return 'Unable to render this document', 422
+        if output.stat().st_size > MAX_PDF_BYTES:
+            return 'PDF exceeds the 16 MiB limit', 413
+        data = output.read_bytes()
+        if not data.startswith(b'%PDF-'):
+            return 'Invalid PDF output', 422
+        # The temporary directory is deleted before Flask starts streaming.
+        response = send_file(BytesIO(data), mimetype='application/pdf',
+                             as_attachment=True, download_name='output.pdf')
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
 
     return app
 
